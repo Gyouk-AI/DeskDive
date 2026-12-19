@@ -798,7 +798,10 @@ impl Console {
         if self.connection == Connection::Connected
             && let Some(status) = &self.status
         {
-            let paused = status.session.state == SessionState::Paused;
+            let resumable = matches!(
+                status.session.state,
+                SessionState::Paused | SessionState::Terminated
+            );
             body.heading(t(state_key(status.session.state)));
             body.push(t(K::PanelJobs).replace("{count}", &status.active_jobs.to_string()));
             if status.permission_pending {
@@ -822,7 +825,7 @@ impl Console {
             }));
             body.blank();
             for (k, label) in [
-                if paused {
+                if resumable {
                     ("r", K::BtnResume)
                 } else {
                     ("p", K::BtnPause)

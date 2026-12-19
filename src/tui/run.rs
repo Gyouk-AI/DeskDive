@@ -338,13 +338,15 @@ impl Console {
                     return Action::Request(IpcRequest::Status);
                 }
                 Connection::Connected => {
-                    let paused = self
-                        .status
-                        .as_ref()
-                        .is_some_and(|s| s.session.state == SessionState::Paused);
+                    let resumable = self.status.as_ref().is_some_and(|s| {
+                        matches!(
+                            s.session.state,
+                            SessionState::Paused | SessionState::Terminated
+                        )
+                    });
                     match key {
-                        Char('p') if !paused => return Action::Request(IpcRequest::Pause),
-                        Char('r') if paused => return Action::Request(IpcRequest::Resume),
+                        Char('p') if !resumable => return Action::Request(IpcRequest::Pause),
+                        Char('r') if resumable => return Action::Request(IpcRequest::Resume),
                         Char('u') => {
                             return Action::Request(IpcRequest::UpdateSettings(
                                 RuntimeSettingsPatch {

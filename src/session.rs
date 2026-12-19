@@ -289,12 +289,19 @@ pub fn control_with(
             let xwayland = matches!(how, How::Detected(_))
                 && probe
                     .var("DISPLAY")
-                    .is_some_and(|d| probe.x11_reachable(&d));
+                    .is_some_and(|d| x11_number(&d).is_some() && probe.x11_reachable(&d));
             if xwayland {
-                Ok(Control {
-                    backend: Session::X11,
-                    note: Some(XWAYLAND_NOTE),
-                })
+                if wayland_built {
+                    Ok(Control {
+                        backend: Session::Hybrid,
+                        note: Some(HYBRID_NOTE),
+                    })
+                } else {
+                    Ok(Control {
+                        backend: Session::X11,
+                        note: Some(XWAYLAND_NOTE),
+                    })
+                }
             } else if wayland_built {
                 Ok(Control {
                     backend: Session::Wayland,
@@ -780,20 +787,20 @@ mod tests {
     }
 
     #[test]
-    fn a_detected_wayland_desktop_with_xwayland_keeps_being_driven_through_x11() {
-        // The behavior before sessions were detected: reported as Wayland, but
-        // controlled through XWayland, with or without the wayland feature.
-        for built in [false, true] {
-            let (session, control) = ready(resolve_with(&hyprland(), None, None, built));
-            assert_eq!(session, Session::Wayland, "built={built}");
-            assert_eq!(control.backend, Session::X11, "built={built}");
-            assert!(
-                control
-                    .note
-                    .is_some_and(|n| n.contains("--session wayland")),
-                "built={built}"
-            );
-        }
+    fn a_detected_wayland_desktop_with_xwayland_uses_hybrid_when_built() {
+        let (session, control) = ready(resolve_with(&hyprland(), None, None, true));
+        assert_eq!(session, Session::Wayland);
+        assert_eq!(control.backend, Session::Hybrid);
+        assert!(control.note.is_some());
+
+        let (session, control) = ready(resolve_with(&hyprland(), None, None, false));
+        assert_eq!(session, Session::Wayland);
+        assert_eq!(control.backend, Session::X11);
+        assert!(
+            control
+                .note
+                .is_some_and(|n| n.contains("--session wayland"))
+        );
     }
 
     #[test]
