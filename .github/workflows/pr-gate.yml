@@ -1,4 +1,4 @@
-name: PR Size Labels
+name: PR Triage Gate
 
 "on":
   schedule:
@@ -19,12 +19,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Apply PR size labels quietly
+      - name: Apply PR size labels and tiered design-alignment check
         uses: actions/github-script@v7
         with:
           script: |
             const { owner, repo } = context.repo;
             const sizeLabels = ['size/XS', 'size/S', 'size/M', 'size/L'];
+            const ALIGNMENT_LABEL = 'needs-design-alignment';
+            const MARKER = '<!-- deskdive-pr-gate -->';
+            const MIN_PR_NUMBER = 156;
+            const MAINTAINER_ASSOCS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
             const openPrs = await github.paginate(github.rest.pulls.list, {
               owner,
@@ -66,6 +70,167 @@ jobs:
                 }
                 if (!existingLabels.has(sizeLabel)) {
                   labelsToAdd.add(sizeLabel);
+                }
+
+                const isMaintainer = MAINTAINER_ASSOCS.has(pr.author_association || '');
+                const skipAlignment =
+                  pr.number < MIN_PR_NUMBER ||
+                  isMaintainer ||
+                  pr.draft === true ||
+                  existingLabels.has('deferred');
+
+                if (!skipAlignment) {
+                  const waivedByMaintainer = existingLabels.has('accepted');
+                  const reasons = [];
+
+                  if (!waivedByMaintainer) {
+                    if (nonLockLines > 400) {
+                      reasons.push(`is size/L (${nonLockLines} non-lockfile lines)`);
+                    }
+                    if (files.some((f) => f.filename === 'Cargo.toml')) {
+                      reasons.push('modifies Cargo.toml');
+                    }
+                    if (
+                      files.some(
+                        (f) =>
+                          f.status === 'added' &&
+                          /^src\/(desktop|overlay|audio)\/[^/]+(\/mod)?\.rs$/.test(f.filename)
+                      )
+                    ) {
+                      reasons.push('adds a new desktop, overlay, or audio backend module');
+                    }
+                    if (
+                      files.some((f) =>
+                        /^(src\/(desktop\/(mod|driver)\.rs$|overlay\/mod\.rs$|audio\/mod\.rs$|models\/mod\.rs$|mcp\/mod\.rs$|session\.rs$|control\/(gate\.rs$|owner\.rs$|owner\/))|\.github\/workflows\/)/.test(
+                          f.filename
+                        )
+                      )
+                    ) {
+                      reasons.push(
+                        'touches core trait, safety-gate, session, or CI workflow files'
+                      );
+                    }
+                  }
+
+                  let hasAcceptedIssue = false;
+                  if (reasons.length > 0) {
+                    const cleanedBody = (pr.body || '')
+                      .replace(/<!--[\s\S]*?-->/g, '')
+                      .trim();
+                    const refNumbers = [];
+                    const seen = new Set();
+                    const refRegex = /(?:\B#|\/issues\/)(\d+)\b/g;
+                    let match;
+                    while ((match = refRegex.exec(cleanedBody)) !== null) {
+                      const num = Number(match[1]);
+                      if (!seen.has(num) && num !== pr.number) {
+                        seen.add(num);
+                        refNumbers.push(num);
+                      }
+                    }
+
+                    for (const num of refNumbers) {
+                      try {
+                        const { data: issue } = await github.rest.issues.get({
+                          owner,
+                          repo,
+                          issue_number: num,
+                        });
+                        if (issue.pull_request) continue;
+                        const issueLabels = new Set((issue.labels || []).map((l) => l.name));
+                        if (issueLabels.has('accepted')) {
+                          hasAcceptedIssue = true;
+                          break;
+                        }
+                      } catch (_) {
+                        // Ignore invalid or inaccessible issue references.
+                      }
+                    }
+                  }
+
+                  const needsAlignment =
+                    !waivedByMaintainer && reasons.length > 0 && !hasAcceptedIssue;
+
+                  if (needsAlignment && !existingLabels.has(ALIGNMENT_LABEL)) {
+                    labelsToAdd.add(ALIGNMENT_LABEL);
+                  } else if (!needsAlignment && existingLabels.has(ALIGNMENT_LABEL)) {
+                    labelsToRemove.add(ALIGNMENT_LABEL);
+                  }
+
+                  const comments = await github.paginate(github.rest.issues.listComments, {
+                    owner,
+                    repo,
+                    issue_number: pr.number,
+                    per_page: 100,
+                  });
+                  const existingComment = comments.find(
+                    (c) => typeof c.body === 'string' && c.body.includes(MARKER)
+                  );
+
+                  if (needsAlignment) {
+                    let maintainerEngaged = false;
+                    if (!existingComment) {
+                      const hasMaintainerComment = comments.some((c) =>
+                        MAINTAINER_ASSOCS.has(c.author_association || '')
+                      );
+                      if (hasMaintainerComment) {
+                        maintainerEngaged = true;
+                      } else {
+                        const reviews = await github.paginate(github.rest.pulls.listReviews, {
+                          owner,
+                          repo,
+                          pull_number: pr.number,
+                          per_page: 100,
+                        });
+                        maintainerEngaged = reviews.some((r) =>
+                          MAINTAINER_ASSOCS.has(r.author_association || '')
+                        );
+                      }
+                    }
+
+                    if (!maintainerEngaged) {
+                      const body = [
+                        MARKER,
+                        `This PR was labeled \`${ALIGNMENT_LABEL}\` because it ${reasons.join('; ')}.`,
+                        '',
+                        'For new backends, core trait or safety-gate changes, dependency updates, or large diffs (`size/L`), DeskDive asks for design alignment in an Issue or [Discussion](https://github.com/lymvista/DeskDive/discussions) before full review so scope stays lean and avoids rework.',
+                        '',
+                        '- If this implements an `accepted` Issue, link it in the PR description (for example `Fixes #123`) and this label clears automatically on the next run.',
+                        '- If this is a focused fix that happened to touch a shared file, leave a brief note on scope and a maintainer can add `accepted` to proceed.',
+                      ].join('\n');
+
+                      if (existingComment) {
+                        if (existingComment.body !== body) {
+                          await github.rest.issues.updateComment({
+                            owner,
+                            repo,
+                            comment_id: existingComment.id,
+                            body,
+                          });
+                        }
+                      } else {
+                        await github.rest.issues.createComment({
+                          owner,
+                          repo,
+                          issue_number: pr.number,
+                          body,
+                        });
+                      }
+                    }
+                  } else if (existingComment) {
+                    const passBody = [
+                      MARKER,
+                      'Design alignment check passed. Maintainers review PRs in batches prioritized by milestone and impact.',
+                    ].join('\n');
+                    if (existingComment.body !== passBody) {
+                      await github.rest.issues.updateComment({
+                        owner,
+                        repo,
+                        comment_id: existingComment.id,
+                        body: passBody,
+                      });
+                    }
+                  }
                 }
 
                 for (const name of labelsToRemove) {

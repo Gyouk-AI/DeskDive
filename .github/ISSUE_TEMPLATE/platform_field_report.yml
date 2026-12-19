@@ -11,7 +11,7 @@ body:
     id: env
     attributes:
       label: OS build, compositor/window manager, and DeskDive version
-      placeholder: "Windows 11 24H2 (x64) / DeskDive v0.3.0"
+      placeholder: "Windows 11 24H2 (x64) / DeskDive v0.4.0"
     validations:
       required: true
   - type: input

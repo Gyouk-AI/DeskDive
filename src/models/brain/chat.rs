@@ -19,7 +19,9 @@ pub(in crate::models) enum Protocol {
         disable_thinking: bool,
     },
     Anthropic,
-    Ollama,
+    Ollama {
+        think: Option<Value>,
+    },
 }
 
 #[derive(Default)]
@@ -66,7 +68,9 @@ impl Chat {
                 }
             }
             "anthropic" => Protocol::Anthropic,
-            "ollama" => Protocol::Ollama,
+            "ollama" => Protocol::Ollama {
+                think: ollama::think(profile)?,
+            },
             _ => return Err(ModelError::Config("Unknown brain adapter".into())),
         };
         let header = if matches!(protocol, Protocol::Anthropic) {
@@ -94,7 +98,7 @@ impl Codec for Protocol {
     const CHAT: bool = true;
 
     fn drain_usage(&self) -> bool {
-        !matches!(self, Self::Anthropic | Self::Ollama)
+        !matches!(self, Self::Anthropic | Self::Ollama { .. })
     }
     fn user(&self, text: &str) -> Value {
         json!({"role":"user","content":text})
@@ -130,7 +134,7 @@ impl Codec for Protocol {
             Protocol::Anthropic => {
                 json!({"type":"tool_result","tool_use_id":call.id,"content":result.to_string()})
             }
-            Protocol::Ollama => {
+            Protocol::Ollama { .. } => {
                 json!({"role":"tool","tool_name":call.name,"content":result.to_string()})
             }
             _ => json!({"role":"tool","tool_call_id":call.id,"content":result.to_string()}),
@@ -145,7 +149,7 @@ impl Codec for Protocol {
     ) -> Result<(), ModelError> {
         let last = turn.last_mut().ok_or_else(invalid_response)?;
         let part = match self {
-            Self::Ollama => {
+            Self::Ollama { .. } => {
                 last["images"] = json!([data]);
                 return Ok(());
             }
@@ -196,7 +200,7 @@ impl Codec for Protocol {
                         }
                     }
                 }
-                Self::Ollama => {
+                Self::Ollama { .. } => {
                     if let Some(object) = message.as_object_mut() {
                         object.remove("images");
                     }
@@ -235,9 +239,12 @@ impl Codec for Protocol {
                     cfg.cache.anthropic_breakpoint == Some(true),
                 );
             }
-            Self::Ollama => {
+            Self::Ollama { think } => {
                 if let Some(keep) = &cfg.cache.keep_alive {
                     payload["keep_alive"] = json!(keep);
+                }
+                if let Some(think) = think {
+                    payload["think"] = think.clone();
                 }
                 "/api/chat"
             }
@@ -271,7 +278,7 @@ impl Codec for Protocol {
         let offset = reply.text.len();
         let done = match self {
             Self::Anthropic => anthropic::absorb(reply, &record)?,
-            Self::Ollama => ollama::absorb(reply, &record)?,
+            Self::Ollama { .. } => ollama::absorb(reply, &record)?,
             _ => openai_compat::absorb(reply, &record)?,
         };
         if reply.truncated {
@@ -294,7 +301,7 @@ impl Codec for Protocol {
         }
         let mut assistant = match self {
             Self::Anthropic => anthropic::assistant(&reply),
-            Self::Ollama => ollama::assistant(&reply)?,
+            Self::Ollama { .. } => ollama::assistant(&reply)?,
             _ => openai_compat::assistant(&reply),
         };
         if let Self::DeepSeek(mode) = self {

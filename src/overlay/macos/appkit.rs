@@ -3,6 +3,7 @@ use super::*;
 use crate::desktop::macos::{
     HUD, Hud, capture_capabilities, marker,
     objc::{Id, class, msg, rgba_bitmap, sel_registerName},
+    valid_hud,
 };
 use crate::overlay::layout::appkit_geometry;
 use core_graphics::{
@@ -758,10 +759,10 @@ impl Windows {
         self.pill.hover(cursor, self.pointer.dragging());
         self.panel.hover(cursor, self.panel_drag);
         if self.visible {
-            if self.panel.ordered != self.panel.placement.is_some()
-                || self.pill.ordered != self.pill.placement.is_some()
+            if (!self.panel.ordered && self.panel.placement.is_some())
+                || (!self.pill.ordered && self.pill.placement.is_some())
             {
-                HUD.lock().unwrap().begin_visibility_change();
+                HUD.lock().unwrap().begin_show();
             }
             self.pill.order(true);
             self.panel.order(true);
@@ -785,6 +786,7 @@ impl Windows {
         ];
         HUD.lock().unwrap().publish(Some(Hud {
             ids,
+            ids_complete: valid_hud(ids, self.pill.ordered, self.panel.ordered),
             pill: self.pill.interactive_cg(self.pointer.region),
             // The event tap watches one pass-through surface at a time.
             // While over a clear sheet corner it must wake the main loop
@@ -802,7 +804,9 @@ impl Windows {
         if self.visible == visible {
             return Ok(());
         }
-        HUD.lock().unwrap().begin_visibility_change();
+        if visible {
+            HUD.lock().unwrap().begin_show();
+        }
         self.visible = visible;
         self.canvas.order(visible);
         self.pill.order(visible);

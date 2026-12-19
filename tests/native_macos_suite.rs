@@ -95,17 +95,18 @@ fn filters_survive_only_unchanged_or_shrinking_visibility() {
         ids,
     };
     let all = key(1, 1, [9, 2, 4]);
-    let pair = key(1, 2, [2, 9, 0]);
-    let hidden = key(1, 3, [0; 3]);
+    let pair = key(1, 1, [2, 9, 0]);
+    let hidden = key(1, 1, [0; 3]);
     assert!(all.covers(key(1, 1, [4, 9, 2])));
     assert!(all.covers(pair));
     assert!(pair.covers(hidden));
-    assert!(!hidden.covers(key(1, 4, [9, 2, 0])));
-    assert!(!pair.covers(key(1, 3, [9, 2, 4])));
-    assert!(!pair.covers(key(1, 3, [9, 7, 0])));
-    assert!(!pair.covers(key(2, 3, [9, 0, 0])));
-    assert!(!pair.covers(key(1, 3, [9, 2, 0])));
-    assert!(!pair.covers(key(1, 1, [9, 0, 0])));
+    assert!(!hidden.covers(pair));
+    assert!(!pair.covers(all));
+    assert!(!pair.covers(key(1, 1, [9, 7, 0])));
+    assert!(!pair.covers(key(2, 1, [9, 0, 0])));
+    assert!(!pair.covers(key(1, 2, [9, 2, 0])));
+    assert!(!pair.covers(key(1, 2, [9, 0, 0])));
+    assert!(!pair.covers(key(1, 0, [9, 0, 0])));
 }
 #[path = "../src/overlay/macos/wake.rs"]
 mod wake;

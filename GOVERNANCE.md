@@ -1,6 +1,6 @@
 # DeskDive Governance
 
-DeskDive is currently maintained by its creator on a primary Linux X11 workstation. The project uses an **open intake, strict merge bar** model: contributors can open pull requests directly without waiting for pre-approval, while merge standards for local safety gates, the ~17 MB single-binary footprint, `MIT OR Apache-2.0` licensing, and automated and real-hardware verification stay strict.
+DeskDive is currently maintained by its creator on a primary Linux X11 workstation. The project uses **focused direct PRs for narrow fixes, design-first alignment for major changes, and a strict merge bar**: bug fixes, tests, and docs can be opened directly, while new backends, core trait changes, safety-gate changes, cross-platform refactors, and large features require an aligned Issue or Discussion first. Merge standards for local safety gates, the ~13-18 MB single-binary footprint, `MIT OR Apache-2.0` licensing, and automated and real-hardware verification stay strict.
 
 ## Where collaborators help most
 

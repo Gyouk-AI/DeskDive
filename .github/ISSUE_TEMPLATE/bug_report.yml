@@ -11,8 +11,8 @@ body:
     id: version
     attributes:
       label: DeskDive version
-      description: Output of `deskdive --version` or release tag (e.g. `v0.3.0`)
-      placeholder: "0.3.0"
+      description: Output of `deskdive --version` or release tag (e.g. `v0.4.0`)
+      placeholder: "0.4.0"
     validations:
       required: true
   - type: dropdown

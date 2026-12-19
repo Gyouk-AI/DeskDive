@@ -4,7 +4,7 @@ use deskdive::{
         legacy::to_routing_config,
         migrate::{apply_migration, preview_legacy_toml},
     },
-    models::{ProfileConfig, RoutingConfig},
+    models::{ModelError, ProfileConfig, RoutingConfig},
 };
 use std::{fs, process::Command, time::Duration};
 use tokio::{
@@ -243,6 +243,19 @@ monitor_id = "secondary"
             .unwrap();
         assert_eq!(resolved.model.as_deref(), Some(model));
     }
+}
+
+#[test]
+fn malformed_toml_returns_config_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("deskdive.toml");
+    let keys = ["a"; 81].join(".");
+    fs::write(&file, format!("x = {{ {keys}, b }}\n[c]\n")).unwrap();
+
+    assert!(matches!(
+        AppConfig::from_file(&file),
+        Err(ModelError::Config(message)) if message == "Invalid configuration TOML"
+    ));
 }
 
 #[test]

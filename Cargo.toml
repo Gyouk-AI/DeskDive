@@ -27,7 +27,7 @@ clap = { version = "4", features = ["derive"] }
 cosmic-text = "0.19"
 crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }
 csv = "1"
-futures = "0.3"
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json", "stream"] }
@@ -37,14 +37,14 @@ serde_bytes = "0.11"
 serde_json = "1"
 sys-locale = "0.3.2"
 thiserror = "2"
-tiny-skia = "0.12"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "process", "io-std", "io-util", "net", "signal", "fs"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots", "rustls-tls-native-roots"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 toml = "1"
 toml_edit = "0.25"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "smallvec", "tracing-log"] }
 unicode-segmentation = "1.14"
 unicode-width = "0.2.3"
 url = "2"
@@ -65,7 +65,7 @@ zbus = { version = "6.6", optional = true, default-features = false, features = 
 cpal = "0.18.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.25"

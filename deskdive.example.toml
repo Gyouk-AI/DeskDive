@@ -63,10 +63,18 @@ hud_scale = 1.0
 # api_key_env = "GEMINI_API_KEY"
 
 # Local Ollama (explicit local model tag required, no API key needed):
+# For models that support disabling thinking, `thinking = false` sends
+# `think: false`; some models may instead use their lowest thinking level.
+# `reasoning_effort` accepts "low", "medium", "high" or "none" ("none" sends
+# `think: false`). Precedence: `thinking = false` first, then
+# `reasoning_effort`, then `thinking = true` (sends `think: true`). Leave both
+# unset for the model default. This applies to the `brain` role only; other
+# Ollama roles do not send `think` yet.
 # [providers.local_ollama]
 # kind = "ollama"
 # endpoint = "http://127.0.0.1:11434"
 # model = "<your-local-model>"
+# thinking = false
 
 # Local / OpenAI-compatible Whisper STT (whisper.cpp, faster-whisper, LocalAI):
 # Set speech = "whisper" and pair with any brain.

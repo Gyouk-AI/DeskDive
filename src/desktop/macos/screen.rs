@@ -131,7 +131,6 @@ struct Screenshot {
     display: u32,
     width: u32,
     height: u32,
-    generation: u64,
     image: Option<NonNull<core_graphics::sys::CGImage>>,
 }
 
@@ -141,7 +140,6 @@ impl Screenshot {
             display: screen.id,
             width: screen.pixels.width,
             height: screen.pixels.height,
-            generation: 0,
             image: None,
         }
     }
@@ -167,6 +165,7 @@ unsafe extern "C" {
         count: usize,
         ids: *const u32,
         excluded_count: usize,
+        generation: u64,
         failed_display: *mut u32,
     ) -> i64;
 }
@@ -178,7 +177,23 @@ extern "C" fn dd_filter_covers(old: FilterCacheState, next: FilterCacheState) ->
     old.covers(next)
 }
 
-fn screenshots(screens: &mut [Screenshot], ids: [u32; 3]) -> Result<(), DesktopError> {
+#[unsafe(no_mangle)]
+extern "C" fn dd_hud_window_retired(generation: u64, id: u32) -> bool {
+    HUD.lock()
+        .is_ok_and(|hud| hud.window_retired(generation, id))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn dd_hud_filter_current(key: FilterCacheState) -> bool {
+    HUD.lock()
+        .is_ok_and(|hud| hud.post_capture_covered((key.ids, key.generation)))
+}
+
+fn screenshots(
+    screens: &mut [Screenshot],
+    ids: [u32; 3],
+    generation: u64,
+) -> Result<(), DesktopError> {
     let (ids, count) = active_ids(ids);
     let mut failed_display = 0;
     // The bridge copies its inputs and transfers images only when the batch succeeds.
@@ -188,6 +203,7 @@ fn screenshots(screens: &mut [Screenshot], ids: [u32; 3]) -> Result<(), DesktopE
             screens.len(),
             ids.as_ptr(),
             count,
+            generation,
             &mut failed_display,
         )
     };
@@ -225,15 +241,11 @@ pub(crate) fn capture_capabilities() -> (bool, bool) {
 pub(super) fn capture(screens: &[Screen], bounds: Rect) -> Result<RgbaImage, DesktopError> {
     let check_access = || require_permission(ScreenCaptureAccess.preflight(), "Screen Recording");
     check_access()?;
-    let (excluded, generation) =
+    let before =
         HUD.lock().unwrap().snapshot().ok_or_else(|| {
             DesktopError::Backend("HUD window IDs unavailable for capture".into())
         })?;
-    let before = filter::FilterCacheState {
-        generation,
-        display: screens.first().map_or(0, |s| s.id),
-        ids: excluded,
-    };
+    let (excluded, generation) = before;
     let frame = capture_displays(screens, bounds, excluded, generation).or_else(|error| {
         // Access can be revoked while the native batch is in flight.
         check_access()?;
@@ -269,10 +281,7 @@ fn capture_displays(
         } else {
             first.as_mut_slice()
         };
-        for request in requests.iter_mut() {
-            request.generation = generation;
-        }
-        screenshots(requests, excluded)?;
+        screenshots(requests, excluded, generation)?;
         return compose_screenshots(bounds, selected, requests);
     }
 
@@ -499,12 +508,12 @@ mod tests {
 
     fn fixture_screens() -> [Screen; 2] {
         let left = Rect {
-            width: 2,
+            width: 3,
             height: 2,
             ..FIXTURE_BOUNDS
         };
         let right = Rect {
-            x: 1,
+            x: 0,
             y: 0,
             width: 3,
             height: 3,
@@ -527,10 +536,13 @@ mod tests {
         completed: u32,
         late: u32,
         failure: u32,
+        wait_timed_out: u32,
+        cached_displays: u32,
+        newer_status: i64,
     }
 
     #[repr(u32)]
-    #[derive(Debug)]
+    #[derive(Clone, Copy, Debug)]
     enum Scenario {
         Success,
         LateImage,
@@ -538,10 +550,28 @@ mod tests {
         DisplayError,
         HidePanel,
         MissingPanel,
+        LateContent,
+        Concurrent,
+        HidePanelDuringLookup,
+        RetiredPanel,
+        UnrequestedDisplay,
+        StaleCacheLookup,
+        PartialLookupTimeout,
+        WarmTimeout,
+        WarmReverseTimeout,
+        WarmDisplayTimeout,
+        OlderTimeoutAfterReuse,
+        OlderTimeoutAfterPartialReuse,
+        RestoreAfterEviction,
+        RestorePartialAfterEviction,
+        SkipRestoreAfterHudChange,
+        SkipRestoreAfterReplacement,
+        SkipStalePublication,
     }
 
     #[link(name = "deskdive_capture_fixture", kind = "static")]
     unsafe extern "C" {
+        fn dd_test_filter_orders_uses_by_batch() -> bool;
         fn dd_test_capture(
             screens: *mut Screenshot,
             images: *const *mut core_graphics::sys::CGImage,
@@ -604,6 +634,7 @@ mod tests {
 
         for (scenario, status) in [
             (Scenario::Success, 0),
+            (Scenario::Concurrent, 0),
             (Scenario::LateImage, 60),
             (Scenario::DisplayError, 42),
             (Scenario::LateSignal, 0),
@@ -651,18 +682,28 @@ mod tests {
     #[test]
     fn capture_fixture_preserves_pixels_and_excludes_both_hud_windows() {
         let expected = RgbaImage::from_fn(6, 4, |x, y| {
-            image::Rgba(if x < 2 && y < 2 {
-                [255, 0, 0, 255]
-            } else if x >= 3 && y >= 1 {
+            image::Rgba(if (2..5).contains(&x) && y >= 1 {
                 [0, 0, 255, 255]
+            } else if x < 3 && y < 2 {
+                [255, 0, 0, 255]
             } else {
                 [0, 0, 0, 0]
             })
         });
-        for scenario in [Scenario::Success, Scenario::LateSignal] {
+        for scenario in [
+            Scenario::Success,
+            Scenario::LateSignal,
+            Scenario::Concurrent,
+        ] {
             let (status, stats, mut requests) = fixture_capture([1, 2, 0], scenario);
             assert_eq!(status, 0);
             assert_eq!((stats.lookups, stats.starts, stats.completed), (1, 2, 2));
+            let delayed = u32::from(matches!(scenario, Scenario::LateSignal));
+            assert_eq!(
+                (stats.wait_timed_out, stats.late),
+                (delayed, delayed),
+                "{scenario:?}"
+            );
             assert_eq!(stats.excluded, [0b011; 2]);
             let frame =
                 compose_screenshots(FIXTURE_BOUNDS, fixture_screens().iter(), &mut requests)
@@ -678,6 +719,117 @@ mod tests {
         assert_eq!(
             (stats.lookups, stats.starts, stats.excluded),
             (1, 6, [7; 2])
+        );
+    }
+
+    #[test]
+    fn fresh_filters_find_a_panel_ordered_out_during_lookup() {
+        let (status, stats, _) = fixture_capture([1, 2, 3], Scenario::HidePanelDuringLookup);
+        assert_eq!(status, 0);
+        assert_eq!(
+            (stats.lookups, stats.starts, stats.excluded),
+            (1, 2, [7; 2])
+        );
+    }
+
+    #[test]
+    fn a_partial_cache_miss_can_skip_a_retired_panel() {
+        let (status, stats, _) = fixture_capture([1, 2, 3], Scenario::RetiredPanel);
+        assert_eq!(status, 0);
+        assert_eq!(
+            (stats.lookups, stats.starts, stats.excluded),
+            (2, 4, [7, 3])
+        );
+    }
+
+    #[test]
+    fn cache_misses_only_build_filters_for_requested_displays() {
+        let (status, stats, _) = fixture_capture([1, 2, 0], Scenario::UnrequestedDisplay);
+        assert_eq!(status, 0);
+        assert_eq!((stats.lookups, stats.starts), (1, 2));
+    }
+
+    #[test]
+    fn a_stale_lookup_keeps_newer_cached_filters() {
+        let (status, stats, _) = fixture_capture([1, 2, 0], Scenario::StaleCacheLookup);
+        assert_eq!(status, 0);
+        assert_eq!((stats.lookups, stats.starts), (2, 6));
+    }
+
+    #[test]
+    fn a_lookup_timeout_preserves_unused_cached_filters() {
+        let (status, stats, requests) = fixture_capture([1, 2, 0], Scenario::PartialLookupTimeout);
+        assert_eq!(status, 60);
+        assert_eq!(
+            (stats.lookups, stats.starts, stats.cached_displays),
+            (2, 2, 0b01)
+        );
+        assert!(requests.iter().all(|request| request.image.is_none()));
+    }
+
+    #[test]
+    fn a_capture_timeout_evicts_only_the_pending_or_failed_display_filters() {
+        for (scenario, failure, cached) in [
+            (Scenario::WarmTimeout, 0, 0b01),
+            (Scenario::WarmReverseTimeout, 0, 0b10),
+            (Scenario::WarmDisplayTimeout, 2, 0b01),
+        ] {
+            let (status, stats, requests) = fixture_capture([1, 2, 0], scenario);
+            assert_eq!((status, stats.failure), (60, failure), "{scenario:?}");
+            assert_eq!((stats.lookups, stats.starts), (1, 4), "{scenario:?}");
+            assert_eq!(stats.cached_displays, cached, "{scenario:?}");
+            assert!(requests.iter().all(|request| request.image.is_none()));
+        }
+    }
+
+    #[test]
+    fn an_older_timeout_keeps_filters_used_successfully_by_a_newer_capture() {
+        for (scenario, newer_status, cached) in [
+            (Scenario::OlderTimeoutAfterReuse, 0, 0b11),
+            (Scenario::OlderTimeoutAfterPartialReuse, 60, 0b01),
+        ] {
+            let (status, stats, requests) = fixture_capture([1, 2, 0], scenario);
+            assert_eq!(status, 60, "{scenario:?}");
+            assert_eq!(stats.newer_status, newer_status, "{scenario:?}");
+            assert_eq!((stats.lookups, stats.starts), (1, 6), "{scenario:?}");
+            assert_eq!(stats.cached_displays, cached, "{scenario:?}");
+            assert!(requests.iter().all(|request| request.image.is_none()));
+        }
+    }
+
+    #[test]
+    fn a_newer_capture_restores_only_evicted_filters_that_still_cover_the_hud() {
+        for (scenario, newer_status, lookups, starts, cached) in [
+            (Scenario::RestoreAfterEviction, 0, 1, 6, 0b11),
+            (Scenario::RestorePartialAfterEviction, 60, 1, 6, 0b01),
+            (Scenario::SkipRestoreAfterHudChange, 0, 1, 6, 0b00),
+            (Scenario::SkipRestoreAfterReplacement, 0, 2, 10, 0b01),
+        ] {
+            let (status, stats, requests) = fixture_capture([1, 2, 0], scenario);
+            assert_eq!(status, 60, "{scenario:?}");
+            assert_eq!(stats.newer_status, newer_status, "{scenario:?}");
+            assert_eq!(
+                (stats.lookups, stats.starts),
+                (lookups, starts),
+                "{scenario:?}"
+            );
+            assert_eq!(stats.cached_displays, cached, "{scenario:?}");
+            assert!(requests.iter().all(|request| request.image.is_none()));
+        }
+    }
+
+    #[test]
+    fn late_callbacks_do_not_replace_newer_filter_outcomes() {
+        assert!(unsafe { dd_test_filter_orders_uses_by_batch() });
+    }
+
+    #[test]
+    fn a_cold_capture_skips_cache_publication_after_the_hud_changes() {
+        let (status, stats, _) = fixture_capture([1, 2, 0], Scenario::SkipStalePublication);
+        assert_eq!(status, 0);
+        assert_eq!(
+            (stats.lookups, stats.starts, stats.cached_displays),
+            (1, 2, 0)
         );
     }
 
@@ -701,17 +853,21 @@ mod tests {
 
     #[test]
     fn capture_fixture_discards_partial_batches() {
-        for (scenario, expected) in [
-            (Scenario::LateImage, (60, 0, 1, 1)),
-            (Scenario::DisplayError, (42, 2, 2, 0)),
+        const ETIMEDOUT: i64 = 60;
+        for (scenario, result, counts) in [
+            (Scenario::LateImage, (ETIMEDOUT, 0), (2, 1, 1)),
+            (Scenario::DisplayError, (42, 2), (2, 2, 0)),
+            (Scenario::LateContent, (ETIMEDOUT, 0), (0, 0, 1)),
         ] {
             let (status, stats, requests) = fixture_capture([1, 2, 0], scenario);
-            // Darwin ETIMEDOUT is 60. The scripted display error is 42.
+            assert_eq!((status, stats.failure), result, "{scenario:?}");
             assert_eq!(
-                (status, stats.failure, stats.completed, stats.late),
-                expected
+                (stats.starts, stats.completed, stats.late),
+                counts,
+                "{scenario:?}"
             );
-            assert_eq!((stats.lookups, stats.starts), (1, 2));
+            assert_eq!(stats.wait_timed_out, u32::from(status == ETIMEDOUT));
+            assert_eq!(stats.lookups, 1);
             assert!(requests.iter().all(|request| request.image.is_none()));
         }
     }
@@ -735,7 +891,7 @@ mod tests {
     fn screen_capture_kit_requires_complete_hud_exclusion() {
         assert!(unsafe { dd_has_screenshots() });
         let display = screens().unwrap()[0];
-        let grab = |ids| screenshots(&mut [Screenshot::new(&display)], ids);
+        let grab = |ids| screenshots(&mut [Screenshot::new(&display)], ids, 0);
         // Pick an ID that ScreenCaptureKit actually exposes. The Quartz
         // list can also include system windows that aren't shareable.
         let windows = window::create_window_list(window::kCGWindowListOptionOnScreenOnly, 0)

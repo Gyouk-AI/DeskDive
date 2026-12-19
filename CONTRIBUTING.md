@@ -2,7 +2,7 @@
 
 DeskDive is built around a small core (~13-18 MB single native binary across macOS, Windows, and Linux) and fast iteration. Because the primary maintainer's workstation runs Linux X11, community contributions across macOS, Windows, Wayland compositors, and local model setups are essential. See [`GOVERNANCE.md`](GOVERNANCE.md) for priority platform areas and the path to becoming a Triage Collaborator or Platform Maintainer.
 
-DeskDive follows an **open intake, strict merge bar** workflow: opening a PR is lightweight, while safety, licensing, binary-size, and verification standards before merge remain strict.
+DeskDive follows a **focused direct PRs, design-first for major changes, and strict merge bar** workflow: small verified fixes are lightweight to open, while larger architectural changes should be aligned before writing code, and safety, licensing, binary-size, and verification standards before merge remain strict.
 
 ## Before opening a pull request
 
@@ -10,14 +10,22 @@ DeskDive follows an **open intake, strict merge bar** workflow: opening a PR is 
 
 You do not need prior issue approval before opening a PR for:
 
-- Bug fixes with clear reproduction steps and verification
-- macOS, Windows, or Linux Wayland (Hyprland, KDE Plasma, GNOME) platform fixes and backend support
-- Model adapters, routing improvements, and tests
+- Narrow bug fixes with clear reproduction steps and verification
+- Localized macOS, Windows, or Linux Wayland (Hyprland, KDE Plasma, GNOME) bug fixes
+- Small model adapter or routing fixes and tests
 - Accurate documentation updates and typo fixes
 
-### Discuss first (recommended for major changes)
+### Discuss first (required for major changes)
 
-For changes that modify core traits ([`DesktopBackend`](src/desktop/mod.rs), [`Overlay`](src/overlay/mod.rs), [`AudioBackend`](src/audio/mod.rs), [`Brain` / `Motor` / `Verify`](src/models/mod.rs)), add dependencies that meaningfully grow the ~13-18 MB release binary, touch safety gates (physical takeover or `Confirm`), or introduce a large new feature, open a short Issue or [Discussion](https://github.com/lymvista/DeskDive/discussions) first so we can align on scope and avoid rework.
+Before writing code for any of the following, open a short Issue or [Discussion](https://github.com/lymvista/DeskDive/discussions) first to align on design, scope, and safety boundaries:
+
+- New display, input, or audio backends
+- Changes to core traits ([`DesktopBackend`](src/desktop/mod.rs), [`Overlay`](src/overlay/mod.rs), [`AudioBackend`](src/audio/mod.rs), [`Brain` / `Motor` / `Verify`](src/models/mod.rs))
+- Changes touching safety gates (physical takeover, `Confirm`, or fail-closed defaults)
+- Cross-platform refactors or large new features
+- New dependencies that meaningfully grow the ~13-18 MB release binary
+
+Unsolicited large or unaligned PRs in these areas may be paused or closed without a full review so we can align on the design first and avoid rework.
 
 ### Out-of-scope PRs
 
@@ -31,7 +39,7 @@ Community expectations are in the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Your first pull request
 
-DeskDive uses the fork-and-pull-request workflow: submit changes from your own fork, then open a pull request against `main`. Work on one issue at a time — one branch and one pull request per issue.
+DeskDive uses the fork-and-pull-request workflow: submit changes from your own fork, then open a pull request against `main`. Work on one issue at a time: one branch and one pull request per issue.
 
 ### 1. Fork, clone, and add upstream
 
@@ -69,21 +77,24 @@ git push origin main
 
 ## AI-assisted contributions
 
-**AI-assisted and AI-written code is welcome.** DeskDive evaluates contributions by correctness, scope, and verification, not by which editor or model helped write the patch.
+**AI-assisted and AI-written code is welcome.** DeskDive evaluates contributions by working behavior, narrow scope, and verification results, not by which editor or model helped write the patch.
 
 Every PR using AI tools must meet the same standards:
 
-1. Keep the change focused on a single concern (and discuss core trait, safety-gate, or major dependency changes early).
-2. Actually test the modified behavior (automated checks plus real hardware or concrete reproduction where applicable).
-3. Briefly note the tool/model used and what was tested in the PR template (checking whether a human also read the diff line by line is optional, and simply helps reviewers know where to focus).
+1. Keep the change focused on a single concern (and align on design first for new backends, core trait changes, safety-gate changes, cross-platform refactors, or large features).
+2. Submit a working, verified change: include automated checks plus real hardware testing or a concrete before/after reproduction where applicable, rather than relying on maintainers for multi-round debugging.
+3. Briefly note the tool or model used and what was tested in the PR template.
 
-Untested PRs (whether written by a human or AI), or diffs padded with unrelated defensive refactors, may be closed without review.
+Untested PRs (whether human- or AI-written), or diffs padded with unrelated defensive refactors, may be closed without review.
 
 ## Review cadence and community testing
 
-- DeskDive reviews and merges PRs on a regular cadence aligned with the active release milestone, prioritizing focused bug fixes and real-hardware platform fixes.
+- DeskDive reviews and merges PRs on a regular cadence aligned with the active release milestone, prioritizing focused bug fixes and verified real-hardware platform fixes.
 - Passing CI and local tests are the entry floor for review, not the merge bar by themselves; every PR is also checked for architectural fit, fail-closed defaults, scope discipline, accurate docs/disclosures, and effective regression tests.
-- When you already have active PRs in review, let those review loops converge before stacking additional large feature PRs so feedback and rebases stay manageable.
+- Keep diffs small and focused; split structural refactors from behavior changes so reviews converge cleanly.
+- Avoid stacking multiple overlapping PRs in review at once; let active review loops converge before opening more large PRs.
+- Reviews aim for clean, verifiable convergence on a small diff. If a PR remains unverified, keeps growing across revisions, or turns into an extended debugging loop without converging, maintainers may close it, ask to split it, or land a minimal implementation directly (crediting the original author via `Co-authored-by`).
+- Large diffs (`size/L`), dependency changes, new backends, or edits to core trait or safety-gate files opened without a linked `accepted` Issue may be labeled `needs-design-alignment` until scope is aligned (maintainers can add `accepted` directly for focused fixes).
 - Real-machine testing on open PRs (especially macOS, Wayland compositors, and multi-monitor Windows) is welcome in PR comments and directly helps unblock merges.
 - PRs with missing verification, failing CI, or merge conflicts may be labeled `needs-info` until updated (auto-closed after **30 days** of inactivity, and always reopenable).
 - Valid work targeting an upcoming milestone may be labeled `deferred` while the current milestone settles.

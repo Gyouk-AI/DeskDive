@@ -732,6 +732,151 @@ async fn ollama_streams_ndjson_and_round_trips_named_tool_results_without_cloud_
 }
 
 #[tokio::test]
+async fn ollama_sends_think_only_when_a_profile_requests_thinking_or_an_effort() {
+    for (thinking, effort, expected) in [
+        (Some(false), None, Some(json!(false))),
+        (Some(false), Some("high"), Some(json!(false))),
+        (Some(false), Some("minimal"), Some(json!(false))),
+        (Some(true), Some("medium"), Some(json!("medium"))),
+        (Some(true), Some(" MeDiUm "), Some(json!("medium"))),
+        (Some(true), Some(" high "), Some(json!("high"))),
+        (Some(true), Some("none"), Some(json!(false))),
+        (Some(true), None, Some(json!(true))),
+        (None, Some("low"), Some(json!("low"))),
+        (None, Some("none"), Some(json!(false))),
+        (None, None, None),
+    ] {
+        let listener = bind().await;
+        let mut p = profile(&listener, "ollama");
+        p.endpoint = Some(format!("http://{}", listener.local_addr().unwrap()));
+        p.thinking = thinking;
+        p.reasoning_effort = effort.map(str::to_owned);
+        let model = brain::build(&p, None).unwrap();
+        let server = tokio::spawn(async move {
+            let req = Request::read(&listener).await;
+            assert!(req.head.starts_with("POST /api/chat "));
+            assert_eq!(req.json().get("think").cloned(), expected);
+            req.respond(
+                "application/x-ndjson",
+                r#"{"message":{"role":"assistant","content":"ok"},"done":true}"#,
+            )
+            .await;
+        });
+        let out = run(&*model, vec![BrainInput::Text("hi".into())]).await;
+        assert_eq!(
+            out,
+            [BrainEvent::TextDelta("ok".into()), BrainEvent::Finished]
+        );
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn ollama_rejects_unsupported_reasoning_effort_values() {
+    for effort in ["minimal", "xhigh", "max", "turbo"] {
+        let listener = bind().await;
+        let mut p = profile(&listener, "ollama");
+        p.endpoint = Some(format!("http://{}", listener.local_addr().unwrap()));
+        p.thinking = Some(true);
+        p.reasoning_effort = Some(effort.into());
+        assert!(
+            matches!(brain::build(&p, None), Err(ModelError::Config(_))),
+            "{effort}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ollama_routed_v1_config_maps_thinking_levels_and_rejects_unknown_efforts() {
+    use deskdive::config::{AppConfig, EnvFileStore};
+    use deskdive::models::routing::build_models_for_app;
+
+    for (thinking, effort, expected) in [
+        (
+            "thinking = true",
+            "reasoning_effort = \"high\"",
+            Some(json!("high")),
+        ),
+        (
+            "thinking = false",
+            "reasoning_effort = \"high\"",
+            Some(json!(false)),
+        ),
+        ("thinking = false", "", Some(json!(false))),
+        (
+            "thinking = true",
+            "reasoning_effort = \" MeDiUm \"",
+            Some(json!("medium")),
+        ),
+        ("", "reasoning_effort = \"none\"", Some(json!(false))),
+        ("thinking = true", "", Some(json!(true))),
+        ("", "", None),
+    ] {
+        let listener = bind().await;
+        let app = AppConfig::from_toml_str(&format!(
+            r#"
+            version=1
+            [routing]
+            speech="disabled"
+            brain="local_ollama"
+            [providers.local_ollama]
+            kind="ollama"
+            endpoint="http://{}"
+            model="qwen3:0.6b"
+            {thinking}
+            {effort}
+        "#,
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let model = build_models_for_app(&app, &EnvFileStore::new(home.path().join("env")))
+            .unwrap()
+            .brain;
+        let server = tokio::spawn(async move {
+            let req = Request::read(&listener).await;
+            assert!(req.head.starts_with("POST /api/chat "));
+            assert_eq!(req.json().get("think").cloned(), expected);
+            req.respond(
+                "application/x-ndjson",
+                r#"{"message":{"role":"assistant","content":"ok"},"done":true}"#,
+            )
+            .await;
+        });
+        let out = run(&*model, vec![BrainInput::Text("hi".into())]).await;
+        assert_eq!(
+            out,
+            [BrainEvent::TextDelta("ok".into()), BrainEvent::Finished]
+        );
+        server.await.unwrap();
+    }
+
+    let app = AppConfig::from_toml_str(
+        r#"
+        version=1
+        [routing]
+        speech="disabled"
+        brain="local_ollama"
+        [providers.local_ollama]
+        kind="ollama"
+        endpoint="http://127.0.0.1:9"
+        model="qwen3:0.6b"
+        reasoning_effort="minimal"
+    "#,
+    )
+    .unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let error = match build_models_for_app(&app, &EnvFileStore::new(home.path().join("env"))) {
+        Err(error) => error,
+        Ok(_) => panic!("unsupported Ollama reasoning_effort was accepted"),
+    };
+    assert!(
+        matches!(&error, ModelError::Config(message) if message.contains("reasoning_effort")),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn transcription_uploads_mono_wav_and_does_not_duplicate_streamed_final_text() {
     let listener = bind().await;
     let stt = speech::build(&profile(&listener, "openai-transcription"), Some("test")).unwrap();

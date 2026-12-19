@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Opening an issue first is recommended for large features, new dependencies, or core trait changes so we can align on scope and binary size early. Direct PRs for bug fixes, platform support, model adapters, and tests are welcome without prior issue approval (see `CONTRIBUTING.md` and `GOVERNANCE.md`).
+        Opening an issue or Discussion first is required before implementing new backends, core trait changes, safety-gate changes, cross-platform refactors, heavy dependencies, or large features so we can align on scope and binary size early. Direct PRs remain welcome for narrow bug fixes, localized platform bug fixes, tests, and docs (see `CONTRIBUTING.md` and `GOVERNANCE.md`).
   - type: textarea
     id: problem
     attributes:
@@ -19,7 +19,7 @@ body:
     attributes:
       label: Proposed behavior & architectural fit
       description: |
-        DeskDive keeps a single ~16 MB native binary behind `DesktopBackend`, `Overlay`, `AudioBackend`, and `Speech`/`Brain`/`Motor`/`Verify` traits without bypassing local `Confirm` safety or physical takeover.
+        DeskDive keeps a single ~13-18 MB native binary behind `DesktopBackend`, `Overlay`, `AudioBackend`, and `Speech`/`Brain`/`Motor`/`Verify` traits without bypassing local `Confirm` safety or physical takeover.
     validations:
       required: true
   - type: textarea

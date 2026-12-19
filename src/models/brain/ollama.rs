@@ -4,10 +4,34 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    ModelError,
+    ModelError, ProfileConfig,
     chat::{Call, Reply},
     transport::invalid_response,
 };
+
+/// Map the profile's thinking flags to Ollama's native `think` field.
+/// `thinking = false` wins; otherwise `reasoning_effort` selects a level.
+pub(super) fn think(profile: &ProfileConfig) -> Result<Option<Value>, ModelError> {
+    if profile.thinking == Some(false) {
+        return Ok(Some(json!(false)));
+    }
+    if let Some(level) = profile
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|level| !level.is_empty())
+    {
+        let normalized = level.to_ascii_lowercase();
+        return match normalized.as_str() {
+            "none" => Ok(Some(json!(false))),
+            "low" | "medium" | "high" => Ok(Some(json!(normalized))),
+            _ => Err(ModelError::Config(
+                "Ollama reasoning_effort must be one of low, medium, high, none".into(),
+            )),
+        };
+    }
+    Ok((profile.thinking == Some(true)).then_some(json!(true)))
+}
 
 pub(super) fn absorb(reply: &mut Reply, record: &Value) -> Result<bool, ModelError> {
     let message = &record["message"];

@@ -71,10 +71,15 @@ Copyright (c) 2019 Peter Glotfelty
 https://github.com/Peternator7/strum
 Enum derive macros dependency of ratatui. MIT.
 
-zbus 6.6.0
+zbus 6.7.0
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 https://github.com/z-galaxy/zbus
 Linux tray and Wayland D-Bus integration. MIT.
+
+zocket 0.2.1
+Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
+https://github.com/z-galaxy/zocket
+Unix socket file descriptor and credential passing dependency of zbus. MIT.
 
 wlr-layer-shell-unstable-v1 (wlr-protocols)
 Copyright (c) 2017 Drew DeVault
@@ -111,3 +116,4 @@ THIRD_PARTY_LICENSES/strum-MIT.txt
 THIRD_PARTY_LICENSES/tiny-skia-BSD-3-Clause.txt
 THIRD_PARTY_LICENSES/wlr-protocols-MIT.txt
 THIRD_PARTY_LICENSES/zbus-MIT.txt
+THIRD_PARTY_LICENSES/zocket-MIT.txt
