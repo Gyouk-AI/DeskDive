@@ -264,7 +264,7 @@ const XWAYLAND_NOTE: &str = "Wayland desktop, driving its XWayland windows. Nati
     control is capture-only for now. Try it with --session wayland.";
 
 const HYBRID_NOTE: &str = "Hybrid mode: native Wayland screen capture paired with XWayland \
-    input injection and XI2 physical input monitoring.";
+    input injection (Wayland HUD, fail-closed Confirm, no native Wayland takeover).";
 
 pub(crate) const NO_WAYLAND_BUILD: &str = "this build has no Wayland support. Rebuild with \
     --features wayland, or use --session x11 to drive XWayland windows only";
@@ -308,25 +308,30 @@ pub fn control_with(
             if !wayland_built {
                 return Err(NO_WAYLAND_BUILD.into());
             }
-            let wayland_ok = probe
-                .var("WAYLAND_DISPLAY")
-                .is_some_and(|d| probe.wayland_reachable(&d));
-            let x11_ok = probe
-                .var("DISPLAY")
-                .is_some_and(|d| probe.x11_reachable(&d));
-            if !wayland_ok || !x11_ok {
-                return Err(
-                    "--session hybrid requires both a reachable Wayland compositor \
-                     (WAYLAND_DISPLAY) and XWayland (DISPLAY)"
-                        .into(),
-                );
-            }
             Ok(Control {
                 backend: Session::Hybrid,
                 note: Some(HYBRID_NOTE),
             })
         }
     }
+}
+
+fn hybrid_sockets_error(probe: &impl Probe) -> Option<String> {
+    let wayland_ok = probe
+        .var("WAYLAND_DISPLAY")
+        .is_some_and(|d| probe.wayland_reachable(&d));
+    let display = probe.var("DISPLAY");
+    let local_x11_ok = display
+        .as_deref()
+        .is_some_and(|d| x11_number(d).is_some() && probe.x11_reachable(d));
+    if !wayland_ok || !local_x11_ok {
+        return Some(
+            "--session hybrid requires both a reachable Wayland compositor \
+             (WAYLAND_DISPLAY) and a local XWayland display (DISPLAY)"
+                .into(),
+        );
+    }
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -356,6 +361,12 @@ pub enum Outcome {
 }
 
 fn ready(probe: &impl Probe, session: Session, how: How, wayland_built: bool) -> Outcome {
+    if session == Session::Hybrid
+        && wayland_built
+        && let Some(reason) = hybrid_sockets_error(probe)
+    {
+        return Outcome::Unreachable { reason };
+    }
     match control_with(probe, session, &how, wayland_built) {
         Ok(control) => Outcome::Ready {
             session,
@@ -979,6 +990,7 @@ mod tests {
         assert_eq!(control.backend, Session::Hybrid);
         assert!(control.note.is_some());
 
+        // Without --features wayland -> Unsupported (advises rebuild).
         assert!(matches!(
             resolve_with(&both, Some(Session::Hybrid), None, false),
             Outcome::Unsupported {
@@ -987,13 +999,36 @@ mod tests {
             }
         ));
 
+        // Missing/unreachable X11 -> Unreachable (not Unsupported).
         let no_x11 = Fake::new(&[("WAYLAND_DISPLAY", "wayland-0")], true, false);
         assert!(matches!(
             resolve_with(&no_x11, Some(Session::Hybrid), None, true),
-            Outcome::Unsupported {
-                session: Session::Hybrid,
-                ..
-            }
+            Outcome::Unreachable { .. }
+        ));
+
+        // Unreachable Wayland socket -> Unreachable (not Unsupported).
+        let dead_wayland = Fake::new(
+            &[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")],
+            false,
+            true,
+        );
+        assert!(matches!(
+            resolve_with(&dead_wayland, Some(Session::Hybrid), None, true),
+            Outcome::Unreachable { .. }
+        ));
+
+        // Remote / SSH-forwarded DISPLAY must not pair with a local Wayland socket.
+        let ssh_display = Fake::new(
+            &[
+                ("WAYLAND_DISPLAY", "wayland-0"),
+                ("DISPLAY", "localhost:10.0"),
+            ],
+            true,
+            true,
+        );
+        assert!(matches!(
+            resolve_with(&ssh_display, Some(Session::Hybrid), None, true),
+            Outcome::Unreachable { .. }
         ));
     }
 

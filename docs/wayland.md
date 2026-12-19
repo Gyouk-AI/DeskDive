@@ -23,9 +23,9 @@ deskdive mcp --print-config --session wayland   # keep --session in the printed 
 
 ## Hybrid mode (`--session hybrid`)
 
-On Wayland desktops that also run XWayland (such as KDE Plasma), `--session x11` masks native Wayland windows as black during X11 root capture, while `--session wayland` is capture-only. Opt-in `--session hybrid` (requires `--features wayland` and both reachable `WAYLAND_DISPLAY` and `DISPLAY` sockets) pairs native Wayland screen capture (e.g. KWin `ScreenShot2`) with XWayland `XTEST` input injection, XI2 physical takeover monitoring, and the X11 overlay (`Confirm` gates and HUD capture exclusion). Pointer coordinates are projected from Wayland physical capture pixels onto the compositor's `xdg-output` logical layout (with X11 RANDR fallback) so mixed-DPI displays map accurately.
+On Wayland desktops that also run XWayland (such as KDE Plasma), `--session x11` masks native Wayland windows as black during X11 root capture, while `--session wayland` is capture-only. Opt-in `--session hybrid` (requires `--features wayland`, a reachable `WAYLAND_DISPLAY`, and a local XWayland `DISPLAY`) pairs native Wayland screen capture (e.g. KWin `ScreenShot2`) with XWayland `XTEST` input injection and the native Wayland overlay. Pointer injection projects Wayland physical capture pixels onto the compositor's `xdg-output` logical layout (falling back to X11 RANDR), while `QueryPointer` reads project X11 RANDR root coordinates back onto Wayland capture pixels. Unmatched multi-monitor connector IDs fail closed.
 
-> **Boundary**: Input injection still goes through XWayland `XTEST`, so delivery to native Wayland surfaces depends on the compositor's XWayland input permissions, and OS active-window focus metadata (`active_window`) only reflects XWayland clients.
+> **Safety boundary**: Hybrid mode reports Wayland safety boundaries fail-closed: `physical_input_monitoring` is `false` (`intervention: None`, because XWayland XI2 does not reliably observe physical input while a native Wayland window has focus), `active_window` returns `None`, `capture_exclusion` is `false`, and the native Wayland overlay keeps `Confirm` / ACP approval cards fail-closed (`Unavailable`). Input injection still goes through XWayland `XTEST`, so delivery to native Wayland surfaces depends on compositor XWayland permissions.
 
 ## Compositor matrix (`v0.4.0`)
 

@@ -944,6 +944,14 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
     } else {
         IpcHost::attach(Arc::new(LocalIpcClient::connect_default())).await?
     };
+    #[cfg(target_os = "linux")]
+    if attached.is_some() && requested_session.as_deref() == Some("hybrid") {
+        return Err(
+            "--session hybrid cannot attach to an existing resident daemon; \
+             stop the daemon first (`deskdive daemon stop`) or start it with `--session hybrid`"
+                .into(),
+        );
+    }
     if let Some(host) = &attached
         && !matches!(command, Command::Bench { .. })
     {

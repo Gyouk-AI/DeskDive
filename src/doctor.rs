@@ -326,13 +326,15 @@ async fn display(
             );
             return Ok(());
         }
-        report.check("DISPLAY", true, display, "");
-        extensions(report);
         if hybrid {
             let desktop = deskdive::desktop::desktop_for(Session::Hybrid)?;
+            report.check("DISPLAY", true, display, "");
+            extensions(report);
             (desktop, None, xwayland)
         } else {
             let x11 = deskdive::desktop::X11Desktop::new()?;
+            report.check("DISPLAY", true, display, "");
+            extensions(report);
             let desktop: std::sync::Arc<dyn DesktopBackend> = std::sync::Arc::new(x11.clone());
             (desktop, Some(x11), xwayland)
         }

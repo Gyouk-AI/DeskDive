@@ -317,29 +317,56 @@ impl X11Desktop {
 
     /// Hide any visible X11 HUD windows registered on this screen while an
     /// external capture runs (e.g. Wayland capture in the hybrid backend), and
-    /// restore them in reverse order even on error.
+    /// restore them in reverse order even on error or panic.
     #[cfg(feature = "wayland")]
     pub(super) fn with_hidden_huds<T>(
         &self,
-        capture: impl FnOnce() -> Result<T, DesktopError>,
+        mut capture: impl FnMut() -> Result<T, DesktopError>,
     ) -> Result<T, DesktopError> {
-        let huds = ScreenKey::new(self.screen, self.root).huds();
-        let mut restore = Vec::new();
-        let mut result = (|| -> Result<T, DesktopError> {
-            for hud in huds.windows.iter().filter(|h| h.visible) {
-                restore.push(&hud.hook);
-                (hud.hook)(true).map_err(backend)?;
-            }
-            capture()
-        })();
-        for hook in restore.into_iter().rev() {
-            if let Err(error) = hook(false)
-                && result.is_ok()
-            {
-                result = Err(backend(error));
+        struct RestoreGuard {
+            hooks: Vec<HideHook>,
+        }
+        impl Drop for RestoreGuard {
+            fn drop(&mut self) {
+                for hook in self.hooks.drain(..).rev() {
+                    let _ = hook(false);
+                }
             }
         }
-        result
+
+        let key = ScreenKey::new(self.screen, self.root);
+        for _ in 0..3 {
+            let huds = key.huds();
+            let mut guard = RestoreGuard { hooks: Vec::new() };
+            let attempt = (|| -> Result<Option<T>, DesktopError> {
+                for hud in huds.windows.iter().filter(|h| h.visible) {
+                    guard.hooks.push(hud.hook.clone());
+                    (hud.hook)(true).map_err(backend)?;
+                }
+                let hidden = key.huds();
+                if hidden.windows.iter().any(|h| h.visible) {
+                    return Ok(None);
+                }
+                let frame = capture()?;
+                Ok(hidden.matches(&key.huds()).then_some(frame))
+            })();
+            let mut restore_err = None;
+            for hook in guard.hooks.drain(..).rev() {
+                if let Err(error) = hook(false)
+                    && restore_err.is_none()
+                {
+                    restore_err = Some(backend(error));
+                }
+            }
+            match (attempt, restore_err) {
+                (Ok(Some(frame)), None) => return Ok(frame),
+                (Ok(Some(_)), Some(err)) => return Err(err),
+                (Ok(None), None) => continue,
+                (Ok(None), Some(err)) => return Err(err),
+                (Err(err), _) => return Err(err),
+            }
+        }
+        Err(backend("HUD kept changing during capture"))
     }
 
     fn displays(&self) -> XResult<Vec<MonitorInfo>> {

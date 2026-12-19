@@ -75,12 +75,16 @@ pub fn platform_overlay_with_options(
     Ok(std::sync::Arc::new(NativeOverlay::with_options(options)?))
 }
 
-/// True when DeskDive will drive native Wayland. A Wayland desktop driven
-/// through XWayland uses the X11 HUD like any X11 session.
+/// True when DeskDive will drive native Wayland capture (pure Wayland or hybrid).
+/// A Wayland desktop driven purely through XWayland uses the X11 HUD like X11.
 #[cfg(target_os = "linux")]
 fn uses_native_wayland(outcome: &crate::session::Outcome) -> bool {
     use crate::session::{Outcome, Session};
-    matches!(outcome, Outcome::Ready { control, .. } if control.backend == Session::Wayland)
+    matches!(
+        outcome,
+        Outcome::Ready { control, .. }
+            if matches!(control.backend, Session::Wayland | Session::Hybrid)
+    )
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -104,6 +108,10 @@ mod tests {
         assert!(uses_native_wayland(&ready(
             Session::Wayland,
             Session::Wayland
+        )));
+        assert!(uses_native_wayland(&ready(
+            Session::Hybrid,
+            Session::Hybrid
         )));
         assert!(!uses_native_wayland(&ready(Session::X11, Session::X11)));
         // Wayland detected, driven through XWayland: the X11 HUD applies.

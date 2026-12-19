@@ -1,13 +1,22 @@
 //! Hybrid Linux backend: native Wayland screen capture paired with XWayland
-//! (X11) input injection and XI2 physical input monitoring.
+//! (X11) pointer/keyboard injection.
 //!
 //! On Wayland compositors such as KDE Plasma, XWayland `MIT-SHM` root capture
 //! masks native Wayland windows as black, whereas Wayland capture (KWin
 //! `ScreenShot2`, `grim`, or the ScreenCast portal) sees the real desktop.
-//! Pairing Wayland capture with XWayland input requires per-monitor normalized
-//! coordinate mapping because XWayland and Wayland can report different pixel
-//! scales for the same display (for example, `1920x1080` at `1.00x` on Wayland
-//! vs `2400x1350` on XWayland under fractional scaling).
+//!
+//! Safety boundaries are reported fail-closed:
+//! - XWayland XI2 does not reliably receive physical events while a native
+//!   Wayland window has focus, so `physical_input_monitoring` is `false` and
+//!   `intervention` is `None`.
+//! - `active_window()` returns `Ok(None)` so stale XWayland focus never
+//!   misleads focus revalidation or `focus_window`.
+//! - `capture_exclusion` is `false` because X11 unmap+sync does not guarantee
+//!   the Wayland compositor has presented the unmapped frame before capture.
+//! - Coordinate spaces are kept distinct: `move_to()` projects Wayland capture
+//!   pixels onto `xdg-output` logical coordinates (falling back to X11 RANDR),
+//!   while `pointer()` projects X11 `QueryPointer` root coordinates from X11
+//!   RANDR back onto Wayland capture coordinates.
 
 use std::sync::Mutex;
 
@@ -25,11 +34,13 @@ pub struct HybridDesktop {
 
 #[derive(Default)]
 struct MonitorLayout {
+    /// Wayland capture physical pixel layout.
     wayland: Vec<MonitorInfo>,
     /// Target coordinate space for XWayland `XTEST` pointer injection:
-    /// compositor logical output rects when available (KWin's XWayland XTEST
-    /// expects global logical coordinates), otherwise X11 RANDR monitor rects.
+    /// compositor `xdg-output` logical rects when available, otherwise X11 RANDR.
     input: Vec<MonitorInfo>,
+    /// X11 RANDR root coordinate space returned by `QueryPointer`.
+    x11: Vec<MonitorInfo>,
 }
 
 pub fn connect() -> Result<Arc<dyn DesktopBackend>, DesktopError> {
@@ -40,32 +51,19 @@ impl HybridDesktop {
     pub fn new() -> Result<Self, DesktopError> {
         let wayland = WaylandDesktop::new()?;
         let x11 = X11Desktop::new()?;
-        let wayland_monitors = wayland.monitors()?;
-        let input_monitors = match wayland.logical_monitors() {
-            Some(logical) if !logical.is_empty() => logical,
-            _ => x11.monitors()?,
-        };
+        let layout = build_layout(&wayland, &x11)?;
         Ok(Self {
             core: Arc::default(),
             wayland,
             x11,
-            layout: Arc::new(Mutex::new(MonitorLayout {
-                wayland: wayland_monitors,
-                input: input_monitors,
-            })),
+            layout: Arc::new(Mutex::new(layout)),
         })
     }
 
-    fn refresh_layout(&self) -> Result<Vec<MonitorInfo>, DesktopError> {
-        let wayland_monitors = self.wayland.monitors()?;
-        let input_monitors = match self.wayland.logical_monitors() {
-            Some(logical) if !logical.is_empty() => logical,
-            _ => self.x11.monitors()?,
-        };
-        let mut layout = self.layout.lock().unwrap();
-        layout.wayland = wayland_monitors.clone();
-        layout.input = input_monitors;
-        Ok(wayland_monitors)
+    fn refresh_layout(&self) -> Result<(), DesktopError> {
+        let next = build_layout(&self.wayland, &self.x11)?;
+        *self.layout.lock().unwrap() = next;
+        Ok(())
     }
 
     fn wayland_to_input(&self, x: i32, y: i32) -> Result<(i32, i32), DesktopError> {
@@ -75,15 +73,30 @@ impl HybridDesktop {
         })
     }
 
-    fn input_to_wayland(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+    fn x11_to_wayland(&self, x: i32, y: i32) -> Option<(i32, i32)> {
         let layout = self.layout.lock().unwrap();
-        map_point(x, y, &layout.input, &layout.wayland)
+        map_point(x, y, &layout.x11, &layout.wayland)
     }
+}
+
+fn build_layout(wayland: &WaylandDesktop, x11: &X11Desktop) -> Result<MonitorLayout, DesktopError> {
+    let wayland_monitors = wayland.monitors()?;
+    let x11_monitors = x11.monitors()?;
+    let input_monitors = match wayland.logical_monitors() {
+        Some(logical) if !logical.is_empty() => logical,
+        _ => x11_monitors.clone(),
+    };
+    Ok(MonitorLayout {
+        wayland: wayland_monitors,
+        input: input_monitors,
+        x11: x11_monitors,
+    })
 }
 
 /// Map a physical pixel coordinate from one monitor layout to another by
 /// normalizing within the source monitor and projecting onto the matching
-/// destination monitor (matched by connector `id`, or single-display fallback).
+/// destination monitor (matched by connector `id`, or 1-to-1 single-display
+/// fallback; unmatched multi-monitor connectors fail closed with `None`).
 fn map_point(x: i32, y: i32, from: &[MonitorInfo], to: &[MonitorInfo]) -> Option<(i32, i32)> {
     let src = containing_or_nearest_monitor(from, x, y)?;
     let dst = matching_monitor(src, from, to)?;
@@ -127,14 +140,10 @@ fn matching_monitor<'a>(
         return Some(exact);
     }
     // Single-output Wayland capture (e.g. grim/Spectacle/portal) uses a generic
-    // id such as "wayland". When both layouts have one display, pair them.
+    // id such as "wayland". Only pair implicitly when both layouts have one display;
+    // multi-monitor mismatches fail closed rather than routing to the wrong display.
     if from.len() == 1 && to.len() == 1 {
         return to.first();
-    }
-    if src.primary
-        && let Some(primary) = to.iter().find(|m| m.primary)
-    {
-        return Some(primary);
     }
     None
 }
@@ -149,15 +158,20 @@ impl Driver for HybridDesktop {
     }
 
     fn monitors(&self) -> Result<Vec<MonitorInfo>, DesktopError> {
-        self.refresh_layout()
+        // Return the cached layout without blocking the control owner loop.
+        // Layout is refreshed off-loop during `capture()`.
+        Ok(self.layout.lock().unwrap().wayland.clone())
     }
 
     fn capture(&self, bounds: Rect) -> Result<RgbaImage, DesktopError> {
+        let _ = self.refresh_layout();
         self.x11.with_hidden_huds(|| self.wayland.capture(bounds))
     }
 
     fn active_window(&self) -> Result<Option<WindowInfo>, DesktopError> {
-        self.x11.active_window()
+        // X11 focus metadata cannot observe native Wayland windows and can
+        // return stale XWayland focus; fail closed with None.
+        Ok(None)
     }
 
     fn pointer(&self) -> Result<Option<(i32, i32, bool, bool)>, DesktopError> {
@@ -165,7 +179,7 @@ impl Driver for HybridDesktop {
             return Ok(None);
         };
         Ok(self
-            .input_to_wayland(x, y)
+            .x11_to_wayland(x, y)
             .map(|(wx, wy)| (wx, wy, left, right)))
     }
 
@@ -195,7 +209,15 @@ impl Driver for HybridDesktop {
     }
 
     fn caps(&self) -> Capabilities {
-        self.x11.caps()
+        let x11_caps = self.x11.caps();
+        Capabilities {
+            capture: true,
+            capture_exclusion: false,
+            input_injection: x11_caps.input_injection,
+            physical_input_monitoring: false,
+            keyboard_confirmation: false,
+            intervention: None,
+        }
     }
 }
 
@@ -219,37 +241,42 @@ mod tests {
     }
 
     #[test]
-    fn maps_mixed_dpi_wayland_and_xwayland_monitors() {
-        // Real KDE Plasma mixed-DPI layout:
-        // Wayland: eDP-1 1920x1080 at (0,0), DP-2 3840x2160 at (2400,0)
-        // XWayland: eDP-1 2400x1350 at (0,0), DP-2 3840x2160 at (2400,0)
-        let wl = vec![
+    fn maps_mixed_dpi_randr_and_xdg_output_spaces_independently() {
+        // Real KDE Plasma mixed-DPI layout (eDP-1 @ 1.0x, DP-2 @ 1.25x):
+        // - Wayland capture physical: eDP-1 1920x1080 at (0,0), DP-2 3840x2160 at (2400,0)
+        // - xdg-output logical (XTEST): eDP-1 1920x1080 at (0,0), DP-2 3072x1728 at (1920,0)
+        // - X11 RANDR root (QueryPointer): eDP-1 2400x1350 at (0,0), DP-2 3840x2160 at (2400,0)
+        let wayland = vec![
             monitor("eDP-1", 0, 0, 1920, 1080, true),
             monitor("DP-2", 2400, 0, 3840, 2160, false),
         ];
-        let x11 = vec![
+        let xdg_logical = vec![
+            monitor("eDP-1", 0, 0, 1920, 1080, true),
+            monitor("DP-2", 1920, 0, 3072, 1728, false),
+        ];
+        let x11_randr = vec![
             monitor("eDP-1", 0, 0, 2400, 1350, true),
             monitor("DP-2", 2400, 0, 3840, 2160, false),
         ];
 
-        // Origin and bottom-right corner on scaled eDP-1
-        assert_eq!(map_point(0, 0, &wl, &x11), Some((0, 0)));
-        assert_eq!(map_point(1919, 1079, &wl, &x11), Some((2399, 1349)));
+        // move_to(): Wayland physical -> xdg-output logical
+        assert_eq!(
+            map_point(1838, 18, &wayland, &xdg_logical),
+            Some((1838, 18))
+        );
+        assert_eq!(map_point(2400, 0, &wayland, &xdg_logical), Some((1920, 0)));
+        let (cx, cy) = map_point(4320, 1080, &wayland, &xdg_logical).unwrap();
+        assert!((cx - (1920 + 1536)).abs() <= 1, "expected ~3456, got {cx}");
+        assert!((cy - 864).abs() <= 1, "expected ~864, got {cy}");
 
-        // Center of eDP-1 maps proportionally to center of XWayland eDP-1
-        let (cx, cy) = map_point(960, 540, &wl, &x11).unwrap();
-        assert!((cx - 1200).abs() <= 1, "expected ~1200, got {cx}");
-        assert!((cy - 675).abs() <= 1, "expected ~675, got {cy}");
-
-        // Round-trip back from XWayland to Wayland
-        let (rx, ry) = map_point(cx, cy, &x11, &wl).unwrap();
-        assert!((rx - 960).abs() <= 1, "expected ~960, got {rx}");
-        assert!((ry - 540).abs() <= 1, "expected ~540, got {ry}");
-
-        // Unscaled DP-2 is 1:1
-        assert_eq!(map_point(2400, 0, &wl, &x11), Some((2400, 0)));
-        assert_eq!(map_point(4320, 1080, &wl, &x11), Some((4320, 1080)));
-        assert_eq!(map_point(6239, 2159, &wl, &x11), Some((6239, 2159)));
+        // pointer(): X11 RANDR QueryPointer -> Wayland physical.
+        // (2100, 675) in X11 RANDR is inside eDP-1 (0..2400), NOT DP-2!
+        let (wx, wy) = map_point(2100, 675, &x11_randr, &wayland).unwrap();
+        assert!(
+            wx < 1920 && (wx - 1680).abs() <= 1,
+            "expected ~1680 on eDP-1, got ({wx}, {wy})"
+        );
+        assert!((wy - 540).abs() <= 1, "expected ~540 on eDP-1, got {wy}");
     }
 
     #[test]
@@ -262,31 +289,20 @@ mod tests {
     }
 
     #[test]
-    fn maps_wayland_physical_to_xdg_output_logical_coords() {
-        // Real KDE Plasma mixed-DPI layout (eDP-1 @ 1.0x, DP-2 @ 1.25x):
-        // Wayland physical: eDP-1 1920x1080 at (0,0), DP-2 3840x2160 at (2400,0)
-        // xdg-output logical: eDP-1 1920x1080 at (0,0), DP-2 3072x1728 at (1920,0)
-        let physical = vec![
-            monitor("eDP-1", 0, 0, 1920, 1080, true),
+    fn unmatched_multi_monitor_connector_fails_closed() {
+        // Portal or mismatched connector id marked primary must never route
+        // onto an unrelated X11 primary monitor in a multi-monitor setup.
+        let wl = vec![
+            monitor("portal-secondary", 0, 0, 1920, 1080, true),
             monitor("DP-2", 2400, 0, 3840, 2160, false),
         ];
-        let logical = vec![
-            monitor("eDP-1", 0, 0, 1920, 1080, true),
-            monitor("DP-2", 1920, 0, 3072, 1728, false),
+        let x11 = vec![
+            monitor("eDP-1", 0, 0, 2400, 1350, true),
+            monitor("DP-2", 2400, 0, 3840, 2160, false),
         ];
 
-        // Top-right of eDP-1 stays at 1838 (does not overshoot into DP-2 at 1920)
-        assert_eq!(map_point(1838, 18, &physical, &logical), Some((1838, 18)));
-
-        // DP-2 origin, center, and bottom-right map into logical (1920..4991, 0..1727)
-        assert_eq!(map_point(2400, 0, &physical, &logical), Some((1920, 0)));
-        let (cx, cy) = map_point(4320, 1080, &physical, &logical).unwrap();
-        assert!((cx - (1920 + 1536)).abs() <= 1, "expected ~3456, got {cx}");
-        assert!((cy - 864).abs() <= 1, "expected ~864, got {cy}");
-        assert_eq!(
-            map_point(6239, 2159, &physical, &logical),
-            Some((1920 + 3071, 1727))
-        );
+        assert_eq!(map_point(500, 500, &wl, &x11), None);
+        assert_eq!(map_point(2400, 0, &wl, &x11), Some((2400, 0)));
     }
 
     #[test]
