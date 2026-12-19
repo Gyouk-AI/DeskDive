@@ -315,6 +315,33 @@ impl X11Desktop {
         self.capture.lock().unwrap().uses_shm()
     }
 
+    /// Hide any visible X11 HUD windows registered on this screen while an
+    /// external capture runs (e.g. Wayland capture in the hybrid backend), and
+    /// restore them in reverse order even on error.
+    #[cfg(feature = "wayland")]
+    pub(super) fn with_hidden_huds<T>(
+        &self,
+        capture: impl FnOnce() -> Result<T, DesktopError>,
+    ) -> Result<T, DesktopError> {
+        let huds = ScreenKey::new(self.screen, self.root).huds();
+        let mut restore = Vec::new();
+        let mut result = (|| -> Result<T, DesktopError> {
+            for hud in huds.windows.iter().filter(|h| h.visible) {
+                restore.push(&hud.hook);
+                (hud.hook)(true).map_err(backend)?;
+            }
+            capture()
+        })();
+        for hook in restore.into_iter().rev() {
+            if let Err(error) = hook(false)
+                && result.is_ok()
+            {
+                result = Err(backend(error));
+            }
+        }
+        result
+    }
+
     fn displays(&self) -> XResult<Vec<MonitorInfo>> {
         let conn = &*self.conn;
         let mut monitors = Vec::new();

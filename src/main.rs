@@ -763,10 +763,7 @@ impl std::error::Error for ExitCodeError {}
 
 async fn execute(mut cli: Cli) -> Result<(), Error> {
     #[cfg(target_os = "linux")]
-    let requested_session = cli.session.map(|s| match s {
-        deskdive::session::Session::X11 => "x11".to_owned(),
-        deskdive::session::Session::Wayland => "wayland".to_owned(),
-    });
+    let requested_session = cli.session.map(|s| s.id().to_owned());
     #[cfg(not(target_os = "linux"))]
     let requested_session: Option<String> = None;
     #[cfg(target_os = "linux")]

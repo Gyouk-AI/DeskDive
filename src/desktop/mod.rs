@@ -13,6 +13,8 @@ mod driver;
 pub mod fake;
 mod geometry;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
+pub mod hybrid;
+#[cfg(all(target_os = "linux", feature = "wayland"))]
 pub mod kwin;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
@@ -49,6 +51,12 @@ pub fn desktop_for(
         Session::Wayland => wayland::connect(),
         #[cfg(not(feature = "wayland"))]
         Session::Wayland => Err(DesktopError::Unavailable(
+            crate::session::NO_WAYLAND_BUILD.into(),
+        )),
+        #[cfg(feature = "wayland")]
+        Session::Hybrid => hybrid::connect(),
+        #[cfg(not(feature = "wayland"))]
+        Session::Hybrid => Err(DesktopError::Unavailable(
             crate::session::NO_WAYLAND_BUILD.into(),
         )),
     }

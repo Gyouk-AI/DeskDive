@@ -59,7 +59,7 @@ pub struct Cli {
 
     /// Display server to use. Normally detected automatically.
     #[cfg(target_os = "linux")]
-    #[arg(long, global = true, value_name = "wayland|x11")]
+    #[arg(long, global = true, value_name = "wayland|x11|hybrid")]
     pub session: Option<crate::session::Session>,
 
     /// Forget a display server choice saved at the prompt, then continue.

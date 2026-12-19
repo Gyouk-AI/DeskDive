@@ -31,6 +31,7 @@ use std::{
 pub enum Session {
     X11,
     Wayland,
+    Hybrid,
 }
 
 impl Session {
@@ -39,6 +40,7 @@ impl Session {
         match self {
             Self::X11 => "x11",
             Self::Wayland => "wayland",
+            Self::Hybrid => "hybrid",
         }
     }
 }
@@ -48,6 +50,7 @@ impl fmt::Display for Session {
         f.write_str(match self {
             Self::X11 => "X11",
             Self::Wayland => "Wayland",
+            Self::Hybrid => "Hybrid",
         })
     }
 }
@@ -59,7 +62,11 @@ impl FromStr for Session {
         match s.trim().to_ascii_lowercase().as_str() {
             "x11" | "x" | "xorg" => Ok(Self::X11),
             "wayland" | "wl" => Ok(Self::Wayland),
-            _ => Err(format!("'{}' is not 'wayland' or 'x11'", s.trim())),
+            "hybrid" => Ok(Self::Hybrid),
+            _ => Err(format!(
+                "'{}' is not 'wayland', 'x11', or 'hybrid'",
+                s.trim()
+            )),
         }
     }
 }
@@ -256,6 +263,9 @@ pub struct Control {
 const XWAYLAND_NOTE: &str = "Wayland desktop, driving its XWayland windows. Native Wayland \
     control is capture-only for now. Try it with --session wayland.";
 
+const HYBRID_NOTE: &str = "Hybrid mode: native Wayland screen capture paired with XWayland \
+    input injection and XI2 physical input monitoring.";
+
 pub(crate) const NO_WAYLAND_BUILD: &str = "this build has no Wayland support. Rebuild with \
     --features wayland, or use --session x11 to drive XWayland windows only";
 
@@ -293,6 +303,28 @@ pub fn control_with(
             } else {
                 Err(NO_WAYLAND_BUILD.into())
             }
+        }
+        Session::Hybrid => {
+            if !wayland_built {
+                return Err(NO_WAYLAND_BUILD.into());
+            }
+            let wayland_ok = probe
+                .var("WAYLAND_DISPLAY")
+                .is_some_and(|d| probe.wayland_reachable(&d));
+            let x11_ok = probe
+                .var("DISPLAY")
+                .is_some_and(|d| probe.x11_reachable(&d));
+            if !wayland_ok || !x11_ok {
+                return Err(
+                    "--session hybrid requires both a reachable Wayland compositor \
+                     (WAYLAND_DISPLAY) and XWayland (DISPLAY)"
+                        .into(),
+                );
+            }
+            Ok(Control {
+                backend: Session::Hybrid,
+                note: Some(HYBRID_NOTE),
+            })
         }
     }
 }
@@ -925,7 +957,44 @@ mod tests {
     fn session_names_parse_loosely_and_reject_typos() {
         assert_eq!("  WAYLAND ".parse(), Ok(Session::Wayland));
         assert_eq!("Xorg".parse(), Ok(Session::X11));
+        assert_eq!("hybrid".parse(), Ok(Session::Hybrid));
+        assert_eq!(" HYBRID ".parse(), Ok(Session::Hybrid));
         assert!("mir".parse::<Session>().is_err());
+    }
+
+    #[test]
+    fn hybrid_requires_wayland_build_and_both_sockets() {
+        let both = Fake::new(
+            &[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")],
+            true,
+            true,
+        );
+        let Outcome::Ready {
+            session, control, ..
+        } = resolve_with(&both, Some(Session::Hybrid), None, true)
+        else {
+            panic!("expected hybrid to resolve ready when both sockets are reachable");
+        };
+        assert_eq!(session, Session::Hybrid);
+        assert_eq!(control.backend, Session::Hybrid);
+        assert!(control.note.is_some());
+
+        assert!(matches!(
+            resolve_with(&both, Some(Session::Hybrid), None, false),
+            Outcome::Unsupported {
+                session: Session::Hybrid,
+                ..
+            }
+        ));
+
+        let no_x11 = Fake::new(&[("WAYLAND_DISPLAY", "wayland-0")], true, false);
+        assert!(matches!(
+            resolve_with(&no_x11, Some(Session::Hybrid), None, true),
+            Outcome::Unsupported {
+                session: Session::Hybrid,
+                ..
+            }
+        ));
     }
 
     #[test]

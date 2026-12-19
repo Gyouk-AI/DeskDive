@@ -254,9 +254,13 @@ async fn display(
     request: CaptureRequest,
 ) -> Result<(), super::Error> {
     #[cfg(target_os = "linux")]
-    let (desktop, xwayland) = {
+    let (desktop, x11_desktop, xwayland): (
+        std::sync::Arc<dyn DesktopBackend>,
+        Option<deskdive::desktop::X11Desktop>,
+        bool,
+    ) = {
         use deskdive::session::{self, Outcome, Session};
-        let xwayland = match session::resolve() {
+        let (xwayland, hybrid) = match session::resolve() {
             Outcome::Headless => {
                 report.check(
                     "DISPLAY",
@@ -275,7 +279,7 @@ async fn display(
                     "Display session",
                     false,
                     reason,
-                    "deskdive doctor --session wayland (or --session x11)",
+                    "deskdive doctor --session wayland (or --session x11 / --session hybrid)",
                 );
                 return Ok(());
             }
@@ -305,7 +309,11 @@ async fn display(
                 if control.backend == Session::Wayland {
                     return wayland_display(report, request).await;
                 }
-                session == Session::Wayland && control.backend == Session::X11
+                (
+                    (session == Session::Wayland && control.backend == Session::X11)
+                        || control.backend == Session::Hybrid,
+                    control.backend == Session::Hybrid,
+                )
             }
         };
         let display = std::env::var("DISPLAY").unwrap_or_default();
@@ -318,10 +326,16 @@ async fn display(
             );
             return Ok(());
         }
-        let desktop = deskdive::desktop::X11Desktop::new()?;
         report.check("DISPLAY", true, display, "");
         extensions(report);
-        (desktop, xwayland)
+        if hybrid {
+            let desktop = deskdive::desktop::desktop_for(Session::Hybrid)?;
+            (desktop, None, xwayland)
+        } else {
+            let x11 = deskdive::desktop::X11Desktop::new()?;
+            let desktop: std::sync::Arc<dyn DesktopBackend> = std::sync::Arc::new(x11.clone());
+            (desktop, Some(x11), xwayland)
+        }
     };
     #[cfg(not(target_os = "linux"))]
     let (desktop, xwayland) = (deskdive::desktop::platform_desktop()?, false);
@@ -396,16 +410,20 @@ async fn display(
     overlay.restore_after_capture().await?;
     // The guarded read may have retired a failed MIT-SHM segment.
     #[cfg(target_os = "linux")]
-    report.check(
-        "X11 capture",
-        true,
-        if desktop.uses_shm() {
-            "via MIT-SHM"
-        } else {
-            "via GetImage"
-        },
-        "",
-    );
+    if let Some(x11) = x11_desktop {
+        report.check(
+            "X11 capture",
+            true,
+            if x11.uses_shm() {
+                "via MIT-SHM"
+            } else {
+                "via GetImage"
+            },
+            "",
+        );
+    } else if let Some(backend) = desktop.capture_backend() {
+        report.check("Wayland capture", true, format!("via {backend}"), "");
+    }
     let clean = capture?;
     let diag = overlay.hud_diagnostics();
     let mode = if let Some((scale, strategy)) = diag {

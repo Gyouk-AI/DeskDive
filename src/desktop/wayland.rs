@@ -1414,6 +1414,24 @@ impl WaylandDesktop {
             })
         }
     }
+
+    /// Logical output rectangles in the compositor's global coordinate space,
+    /// when `xdg-output` metadata is available.
+    pub(super) fn logical_monitors(&self) -> Option<Vec<MonitorInfo>> {
+        match &*self.capture.lock().unwrap() {
+            CaptureSession::Plasma(session) => Some(
+                session
+                    .monitors
+                    .iter()
+                    .map(|m| MonitorInfo {
+                        bounds: m.logical,
+                        ..m.info.clone()
+                    })
+                    .collect(),
+            ),
+            CaptureSession::Single { .. } | CaptureSession::Portal(_) => None,
+        }
+    }
 }
 
 impl Driver for WaylandDesktop {
