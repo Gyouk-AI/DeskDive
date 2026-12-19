@@ -214,9 +214,9 @@ impl Driver for HybridDesktop {
             capture: true,
             capture_exclusion: false,
             input_injection: x11_caps.input_injection,
-            physical_input_monitoring: false,
+            physical_input_monitoring: x11_caps.physical_input_monitoring,
             keyboard_confirmation: false,
-            intervention: None,
+            intervention: x11_caps.intervention,
         }
     }
 }
