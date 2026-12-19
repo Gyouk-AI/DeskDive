@@ -1,3 +1,8 @@
+> [!IMPORTANT]
+> **Personal Fork Notice:** This is a personal fork of the official **[DeskDive](https://github.com/lymvista/DeskDive)** repository (`lymvista/DeskDive`).
+> This branch (`kde-wayland`) is maintained for personal usage to make DeskDive work on a Linux Wayland (KDE Plasma + XWayland) system, including an opt-in `--session hybrid` backend and configurable IPC/model timeouts.
+> For the official project, releases, documentation, and issue tracker, please visit **[https://github.com/lymvista/DeskDive](https://github.com/lymvista/DeskDive)**.
+
 <div align="center">
 
 <picture>
